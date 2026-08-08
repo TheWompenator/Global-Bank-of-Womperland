@@ -44,7 +44,7 @@ def login(data: LoginRequest):
         FROM holders
         WHERE id = ?
         """,
-        (holder_id,)
+        (holder_id)
     ).fetchone()
 
     # Verify if holder ID exists
@@ -76,7 +76,6 @@ def login(data: LoginRequest):
     titles = [row[1] for row in rows]
 
     return {
-        "success": True,
         "holder_title": holder["title"],
         "holder_account_ids": ids,
         "holder_account_titles": titles
@@ -84,25 +83,50 @@ def login(data: LoginRequest):
 
 
 class BalanceRequest(BaseModel):
-    account_id: str
+    holder_id: str
     pin: str
+    account_id: str
 
 @app.post("/balance")
 def balance(data: BalanceRequest):
-    account_id = data.account_id
+    holder_id = data.holder_id
     pin = data.pin
+    account_id = data.account_id
 
     db = get_db()
 
+    # Grab information relating to the provided holder ID
+    holder = db.execute(
+        """
+        SELECT *
+        FROM holders
+        WHERE id = ?
+        """,
+        (holder_id)
+    ).fetchone()
+
+    # Verify if holder ID exists
+    if not holder:
+        raise HTTPException(
+            404,
+            "Holder not found"
+        )
+
+    # Verify the pin matches the corrosponding pin hash
+    if not verify_pin(pin, holder["pin_hash"]):
+        raise HTTPException(
+            401,
+            "Incorrect PIN"
+        )
+
     account = db.execute(
         """
-        SELECT balance, pin_hash
+        SELECT balance, holder_id
         FROM accounts
         WHERE account_id=?
         """,
-        (account_id,)
+        (account_id)
     ).fetchone()
-
 
     if not account:
         raise HTTPException(
@@ -110,11 +134,11 @@ def balance(data: BalanceRequest):
             "Account not found"
         )
 
-    if not verify_pin(pin, account["pin_hash"]):
-            raise HTTPException(
-                401,
-                "Incorrect PIN"
-            )
+    if not account["holder_id"] == holder_id:
+        raise HTTPException(
+            401,
+            "Incorrect holder ID"
+        )
 
 
     return {
@@ -122,9 +146,10 @@ def balance(data: BalanceRequest):
     }
 
 class TransferRequest(BaseModel):
-    origin_account_id: str
-    origin_account_pin: str
+    origin_holder : str
+    origin_pin : str
 
+    origin_account_id : str
     reciving_account_id : str
 
     transaction_amount : int
@@ -132,9 +157,10 @@ class TransferRequest(BaseModel):
 
 @app.post("/transfer")
 def transfer(data: TransferRequest):
+    origin_holder = data.origin_holder
+    origin_pin = data.origin_pin
+
     origin_account_id = data.origin_account_id
-    origin_account_pin = data.origin_account_pin
-    
     reciving_account_id = data.reciving_account_id
     
     transaction_amount = data.transaction_amount
@@ -148,27 +174,45 @@ def transfer(data: TransferRequest):
 
     db = get_db()
 
+    # Grab information relating to the provided holder ID
+    holder = db.execute(
+        """
+        SELECT pin_hash
+        FROM holders
+        WHERE id = ?
+        """,
+        (origin_holder)
+    ).fetchone()
+
+    # Verify if holder ID exists
+    if not holder:
+        raise HTTPException(
+            404,
+            "Holder not found"
+        )
+
+    # Verify the pin matches the corrosponding pin hash
+    if not verify_pin(origin_pin, holder["pin_hash"]):
+        raise HTTPException(
+            401,
+            "Incorrect PIN"
+        )
 
     account = db.execute(
         """
-        SELECT balance, pin_hash
+        SELECT balance
         FROM accounts
         WHERE account_id=?
+        AND holder_id=?
         """,
-        (origin_account_id,)
+        (origin_account_id, origin_holder)
     ).fetchone()
 
     if not account:
-            raise HTTPException(
-                404,
-                "Account not found"
-            )
-    
-    if not verify_pin(origin_account_pin, account["pin_hash"]):
-            raise HTTPException(
-                401,
-                "Incorrect PIN"
-            )
+        raise HTTPException(
+            404,
+            "Account not found"
+        )
 
     if account["balance"] < transaction_amount:
         raise HTTPException(
@@ -176,23 +220,20 @@ def transfer(data: TransferRequest):
             "Insufficient funds"
         )
 
-
     receiver = db.execute(
         """
         SELECT account_id
         FROM accounts
         WHERE account_id=?
         """,
-        (reciving_account_id,)
+        (reciving_account_id)
     ).fetchone()
-
 
     if receiver is None:
         raise HTTPException(
             404,
             "Receiver missing"
         )
-
 
     db.execute(
         """
@@ -205,7 +246,6 @@ def transfer(data: TransferRequest):
             origin_account_id
         )
     )
-
 
     db.execute(
         """
@@ -224,9 +264,9 @@ def transfer(data: TransferRequest):
         """
         INSERT INTO transactions
         (
-        transaction_id,
-        from_account,
-        to_account,
+        id,
+        origin_account_id,
+        destination_account_id,
         amount,
         timestamp,
         description
